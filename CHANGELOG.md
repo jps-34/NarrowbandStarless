@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0 (2026-12-12)
+* NoiseXTerminator runs on the image surrounded by a 32-pixel mirror margin, removed afterwards. The outermost rows
+  and columns no longer get colour noise. Image size and pixel registration are unchanged.
+
 ## 1.0.4 (2026-11-15)
 * Dialog: the settings (Images, Pipeline and the advanced groups) now sit in a scrolled area, as in
   BroadbandStarless. In advanced mode the dialog was taller than a usual screen and the Run button

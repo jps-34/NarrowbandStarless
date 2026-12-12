@@ -9,7 +9,7 @@
    images are left untouched (work on copies). Interface in English or French.
 
 /*
- * NarrowbandStarless.js  v1.0.3
+ * NarrowbandStarless.js  v1.1.0
  * Copyright (c) 2026 Jacques Pouyaud.
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Free software under the GNU General Public License, version 3 or (at your
@@ -18,6 +18,8 @@
  * under the direction of Jacques Pouyaud.
  * https://github.com/jps-34/NarrowbandStarless
  *
+ * v1.1.0: NoiseXTerminator runs inside a mirror margin: clean image edges.
+ * v1.0.4: settings in a scrolled area.
  * v1.0.3: Return in an edit box runs no button.
  * v1.0.2: menu entry moved to Script > JPS (was Script > Utilities).
  * v1.0.0: first release.
@@ -42,7 +44,7 @@
  */
 
 var TITLE = "NarrowbandStarless";
-var VERSION = "1.0.4";
+var VERSION = "1.1.0";
 var LANG_KEY = "NarrowbandStarless/language";
 var SETTINGS_KEY = "NarrowbandStarless/settings";
 var LANG = "en";
@@ -413,6 +415,54 @@ function makeStarX( p )
    return P;
 }
 
+// NoiseXTerminator damages the outermost pixels of an image: alternating color noise on the last
+// rows and columns, worst on the left and bottom edges, then amplified by any later stretch. It is
+// therefore run on a copy surrounded by a mirror margin (the edge pixels are reflected, corners on
+// both axes); the margin is cropped off afterwards. The image keeps its size and its pixel
+// registration: the round trip is a whole-pixel shift, with no resampling.
+var NXT_MIRROR_MARGIN = 32;
+
+function executeNoiseXMirrored( P, view )
+{
+   var M = NXT_MIRROR_MARGIN;
+   var img = view.image;
+   var W = img.width, H = img.height;
+   if ( W <= M || H <= M )
+      return P.executeOn( view );
+   var w = new ImageWindow( W + 2*M, H + 2*M, img.numberOfChannels, 32, true, img.isColor,
+                            uniqueId( "NXT_margin" ) );
+   try
+   {
+      var PM = new PixelMath;
+      PM.useSingleExpression = true;
+      PM.symbols = "sx, sy";
+      PM.expression = "sx = x() - " + M + "; sy = y() - " + M + "; " +
+         "sx = iif( sx < 0, -sx, iif( sx > " + (W - 1) + ", " + (2*(W - 1)) + " - sx, sx ) ); " +
+         "sy = iif( sy < 0, -sy, iif( sy > " + (H - 1) + ", " + (2*(H - 1)) + " - sy, sy ) ); " +
+         "pixel( " + view.id + ", sx, sy )";
+      PM.createNewImage = false;
+      PM.rescale = false;
+      PM.truncate = false;
+      if ( !PM.executeOn( w.mainView ) )
+         throw new Error( L( "Marge miroir : PixelMath a échoué", "Mirror margin: PixelMath failed" ) );
+      if ( !P.executeOn( w.mainView ) )
+         return false;
+      var C = new Crop;
+      C.mode = Crop.AbsolutePixels;
+      C.leftMargin = C.topMargin = C.rightMargin = C.bottomMargin = -M;
+      if ( !C.executeOn( w.mainView ) || w.mainView.image.width != W || w.mainView.image.height != H )
+         throw new Error( L( "Marge miroir : le recadrage a échoué", "Mirror margin: crop failed" ) );
+      view.beginProcess();
+      view.image.assign( w.mainView.image );
+      view.endProcess();
+   }
+   finally
+   {
+      w.forceClose();
+   }
+   return true;
+}
+
 function makeNoiseX( p )
 {
    var P = new NoiseXTerminator;
@@ -513,7 +563,8 @@ function processJob( job, steps, p )
       var before = windowIdSet();
       var t = Date.now();
 
-      if ( !step.make( p ).executeOn( target ) )
+      var proc = step.make( p );
+      if ( !( step.make === makeNoiseX ? executeNoiseXMirrored( proc, target ) : proc.executeOn( target ) ) )
          throw new Error( step.name + L( " a échoué sur ", " failed on " ) + job.label );
       log( format( L( "%s terminé en %.1f s", "%s done in %.1f s" ), step.name, ( Date.now() - t ) / 1000 ) );
 

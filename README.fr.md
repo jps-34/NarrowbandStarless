@@ -23,7 +23,8 @@ Pour chaque canal coché, sur une copie de l'image choisie :
    pour que les étapes suivantes travaillent sur l'image corrigée.
 2. **BlurXTerminator** : déconvolution.
 3. **StarXTerminator** : retrait des étoiles (avec, en option, une image séparée des étoiles).
-4. **NoiseXTerminator** : réduction du bruit.
+4. **NoiseXTerminator** : réduction du bruit. NoiseXTerminator travaille sur l'image entourée d'une marge miroir de 32 pixels, retirée ensuite : sans elle,
+   NoiseXTerminator laisse du bruit de couleur sur les dernières lignes et colonnes.
 5. **Auto STF** (optionnel, activé par défaut) : une STF automatique liée sur chaque résultat et
    chaque modèle de fond, pour que les images s'ouvrent prêtes à examiner. Affichage seulement : les
    pixels ne sont pas modifiés. Les images d'étoiles ne sont pas concernées (RC Astro déconseille

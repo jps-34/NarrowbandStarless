@@ -22,7 +22,8 @@ For each checked channel, on a copy of the selected view:
    next steps work on the corrected image.
 2. **BlurXTerminator**: deconvolution.
 3. **StarXTerminator**: star removal (optionally with a separate star image).
-4. **NoiseXTerminator**: noise reduction.
+4. **NoiseXTerminator**: noise reduction. NoiseXTerminator runs on the image surrounded by a 32-pixel mirror margin, removed afterwards: without it,
+   NoiseXTerminator leaves colour noise on the outermost rows and columns.
 5. **Auto STF** (optional, on by default): a linked automatic screen stretch on each result and
    background model, so the results open ready to inspect. Display only: pixels are not changed.
    Star images are left alone (RC Astro advises against auto-stretching them).
