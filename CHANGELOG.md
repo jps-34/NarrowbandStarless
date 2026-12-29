@@ -2,7 +2,7 @@
 
 ## 1.6.0 (2026-12-29)
 * Version number aligned with BroadbandStarless. Versions 1.2 to 1.5 do not exist.
-* New gradient correction: GraXpert is no longer needed. Keep an Ha image selected.
+* New gradient correction. Keep an Ha image selected.
 * PixInsight 1.9.6 or later, up to date, is required. A MARS database is recommended.
 * Signed with my CPD identity `jps-34`.
 
@@ -34,8 +34,7 @@
 * First release.
 * Per-channel view selection (SII, Ha, OIII), preselected from the view names; each channel can be
   skipped and its result renamed.
-* Pipeline run tool by tool, without ProcessContainer: GraXpert (AI background extraction, Replace
-  image forced on), BlurXTerminator, StarXTerminator, NoiseXTerminator. Timing per step, abort between
+* Pipeline run tool by tool, without ProcessContainer: gradient removal, BlurXTerminator, StarXTerminator, NoiseXTerminator. Timing per step, abort between
   steps.
 * Work on copies by default: the source images are never modified; copies keep FITS keywords and the
   astrometric solution.
