@@ -5,14 +5,15 @@ Build the PixInsight update repository served from docs/ (GitHub Pages).
   python3 tools/build_repo.py --user <github_user>
 
 Creates, for the current script version:
-  docs/NarrowbandStarless-<version>-PI194.zip   V8 script, PixInsight 1.9.4 and later
+  docs/NarrowbandStarless-<version>-PI196.zip   V8 script, PixInsight 1.9.6 and later
   docs/updates.xri                              repository index
 
 The archive follows the layout required by PixInsight:
-  src/scripts/NarrowbandStarless/NarrowbandStarless.js
+  src/scripts/NarrowbandStarless/NarrowbandStarless.js  (+ .xsgn if present next to the .js)
   src/scripts/NarrowbandStarless/LICENSE
 
-The script is not signed: never sign it.
+Order for a signed release: sign the script with CodeSign, run this tool, sign
+docs/updates.xri with CodeSign as the very last step, then commit.
 """
 import argparse, datetime, hashlib, os, re, sys, zipfile
 from xml.sax.saxutils import escape
@@ -23,14 +24,15 @@ NAME = "NarrowbandStarless"
 PACKAGES = [
     {
         "script": "scripts/NarrowbandStarless.js",
-        "suffix": "PI194",
-        "version": "1.9.4:1.9.99",
-        "title": "NarrowbandStarless {v} (PixInsight 1.9.4 and later)",
+        "suffix": "PI196",
+        "version": "1.9.6:1.9.99",
+        "title": "NarrowbandStarless {v} (PixInsight 1.9.6 and later)",
         "desc": "Runs the same linear pipeline on each narrowband master (SII, Ha, OIII), one channel "
-                "after the other: GraXpert AI background extraction, BlurXTerminator, StarXTerminator "
+                "after the other: gradient correction (Ha with MultiscaleGradientCorrection and the MARS "
+                "database, SII and OIII guided by Ha), BlurXTerminator, StarXTerminator "
                 "and NoiseXTerminator, then an optional auto STF. Views picked manually, main settings of each tool in advanced "
                 "mode, source images left untouched (work on copies). English or French interface. "
-                "Requires the GraXpert process and the RC Astro tools. "
+                "Requires the RC Astro tools; a MARS database is recommended. "
                 "Installs under Script > JPS > NarrowbandStarless.",
     },
 ]
@@ -38,9 +40,9 @@ NOTICE = "Copyright (c) 2026 Jacques Pouyaud. GNU GPL v3 or later. Source: https
 
 
 def script_version(path):
-    m = re.search(r'var VERSION\s*=\s*"([^"]+)"', open(path, encoding="utf-8").read())
+    m = re.search(r'var SCRIPT_VERSION\s*=\s*"([^"]+)"', open(path, encoding="utf-8").read())
     if not m:
-        sys.exit("VERSION not found in " + path)
+        sys.exit("SCRIPT_VERSION not found in " + path)
     return m.group(1)
 
 
@@ -51,6 +53,9 @@ def build_zip(pkg, version, outdir):
     zpath = os.path.join(outdir, zname)
     entries = [(src, "src/scripts/%s/%s.js" % (NAME, base)),
                (os.path.join(ROOT, "LICENSE"), "src/scripts/%s/LICENSE" % NAME)]
+    sig = os.path.splitext(src)[0] + ".xsgn"
+    if os.path.exists(sig):
+        entries.append((sig, "src/scripts/%s/%s.xsgn" % (NAME, base)))
     # fixed timestamps: the same sources always give the same archive (and SHA-1)
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         for f, arc in entries:
@@ -59,7 +64,7 @@ def build_zip(pkg, version, outdir):
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, open(f, "rb").read())
     sha1 = hashlib.sha1(open(zpath, "rb").read()).hexdigest()
-    return zname, sha1
+    return zname, sha1, os.path.exists(sig)
 
 
 def main():
@@ -76,14 +81,14 @@ def main():
         if f.startswith(NAME + "-") and f.endswith(".zip"):
             os.remove(os.path.join(outdir, f))
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<xri version="1.0">', '   <description>',
-             '      <p>NarrowbandStarless: linear narrowband pipeline (GraXpert, BlurXTerminator, '
+             '      <p>NarrowbandStarless: linear narrowband pipeline (gradient correction, BlurXTerminator, '
              'StarXTerminator, NoiseXTerminator) on SII, Ha and OIII masters.</p>',
              '      <p>Add %s under Resources &gt; Updates &gt; Manage Repositories.</p>' % escape(server),
              '   </description>']
     for pkg in PACKAGES:
         v = script_version(os.path.join(ROOT, pkg["script"]))
-        zname, sha1 = build_zip(pkg, v, outdir)
-        print("%-40s sha1 %s" % (zname, sha1))
+        zname, sha1, signed = build_zip(pkg, v, outdir)
+        print("%-40s sha1 %s  %s" % (zname, sha1, "signed" if signed else "UNSIGNED"))
         lines += ['   <platform os="all" arch="noarch" version="%s">' % pkg["version"],
                   '      <package fileName="%s" sha1="%s" type="script" releaseDate="%s" serverURL="%s">'
                   % (zname, sha1, a.date, escape(archives % (a.user, NAME, v))),

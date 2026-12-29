@@ -2,29 +2,26 @@
 
 **Un script PixInsight qui applique le même pipeline linéaire à chaque master bande étroite.**
 Choisis tes images SII, Ha et OIII, coche les outils, clique *Exécuter* : chaque canal passe par le
-retrait de gradient GraXpert, BlurXTerminator, StarXTerminator et NoiseXTerminator, l'un après
-l'autre, avec les mêmes réglages. Les images sources ne sont jamais modifiées.
+retrait de gradient, BlurXTerminator, StarXTerminator et NoiseXTerminator, l'un après l'autre, avec
+les mêmes réglages. Les images sources ne sont jamais modifiées.
 
 *English version: [README.md](README.md)*
 
 Conçu pour la chaîne de traitement de l'auteur (masters issus de CommonCrop, puis ce script, puis
 la combinaison SHO). Partagé tel quel.
 
-**Non signé.** Ce script et son dépôt de mises à jour ne sont pas signés, et ils ne relèvent pas de
-l'identité de développeur certifié PixInsight (Certified PixInsight Developer) de l'auteur. Pour
-l'exécuter, l'option de sécurité *Allow execution of unsigned scripts* de PixInsight doit être
-activée (elle l'est par défaut).
+Le script et son dépôt de mises à jour sont signés avec mon identité de développeur certifié PixInsight
+(Certified PixInsight Developer), `jps-34`.
 
 ## Ce qu'il fait
 
 Pour chaque canal coché, sur une copie de l'image choisie :
 
-1. **GraXpert** : retrait de gradient par IA. *Replace image* est toujours activé dans le pipeline,
-   pour que les étapes suivantes travaillent sur l'image corrigée.
+1. **Retrait de gradient**, avec MultiscaleGradientCorrection et la base MARS sur le Ha, et à l'aide de l'image Ha
+   sur le SII et l'OIII.
 2. **BlurXTerminator** : déconvolution.
 3. **StarXTerminator** : retrait des étoiles (avec, en option, une image séparée des étoiles).
-4. **NoiseXTerminator** : réduction du bruit. NoiseXTerminator travaille sur l'image entourée d'une marge miroir de 32 pixels, retirée ensuite : sans elle,
-   NoiseXTerminator laisse du bruit de couleur sur les dernières lignes et colonnes.
+4. **NoiseXTerminator** : réduction du bruit, avec des bords d'image propres.
 5. **Auto STF** (optionnel, activé par défaut) : une STF automatique liée sur chaque résultat et
    chaque modèle de fond, pour que les images s'ouvrent prêtes à examiner. Affichage seulement : les
    pixels ne sont pas modifiés. Les images d'étoiles ne sont pas concernées (RC Astro déconseille
@@ -33,18 +30,28 @@ Pour chaque canal coché, sur une copie de l'image choisie :
 Chaque outil est lancé seul (pas de ProcessContainer), avec la durée de chaque étape dans la console
 et *Pause/Abort* pris en compte entre deux étapes. Les résultats s'appellent `Starless_SII`,
 `Starless_Ha` et `Starless_OIII` par défaut (modifiables). Les fenêtres annexes s'appellent
-`Background_<canal>` (GraXpert *Show background*) et `Stars_<canal>` (StarXTerminator *Generate Star
+`Background_<canal>` (modèle de gradient, en option) et `Stars_<canal>` (StarXTerminator *Generate Star
 Image*). Les copies gardent les mots-clés FITS et la solution astrométrique de leur source.
+
+**Laisse une image Ha choisie, même si tu ne la traites pas** : le retrait de gradient du SII et de l'OIII s'en sert.
+Elle doit être alignée sur les autres et avoir les mêmes dimensions.
 
 ## Prérequis
 
 | Élément | Version |
 |---|---|
-| PixInsight | 1.9.4 et suivants (moteur JavaScript V8) |
-| Process GraXpert (DeepSkyForge) et application GraXpert | le process exige GraXpert 4.0.0 ou plus récent |
+| PixInsight | 1.9.6 et suivants, à jour |
 | BlurXTerminator, StarXTerminator, NoiseXTerminator | RC Astro, licences à part |
 
 Seuls les outils activés doivent être installés.
+
+Recommandé, pour le retrait de gradient du Ha :
+
+| Élément | Rôle |
+|---|---|
+| Base MARS (fichiers `.xmars`) | référence du ciel de MultiscaleGradientCorrection |
+| Catalogue Gaia DR4/SP ou DR3/SP (fichiers XPSD locaux) | calibration du flux |
+| Catalogue Gaia DR4 ou DR3 (fichiers XPSD locaux), ou connexion internet | ImageSolver ; avec seulement une base DR4/SP ou DR3/SP locale, ImageSolver s'en sert avant d'aller en ligne |
 
 ## Installation
 
@@ -55,19 +62,34 @@ Seuls les outils activés doivent être installés.
 2. *Resources > Updates > Check for Updates*, puis redémarrer PixInsight.
 3. Le script apparaît dans *Script > JPS > NarrowbandStarless* (*Script > Utilities* jusqu'à la 1.0.1).
 
-Le dépôt n'est pas signé : PixInsight ne l'accepte qu'avec l'option de sécurité *Allow unsigned
-update repositories* activée.
+Le dépôt et le script sont signés avec l'identité `jps-34`. Si PixInsight signale une **identité de
+signature inconnue** (*unknown code signing identity*), installe d'abord la mise à jour de PixInsight
+(*Check for Updates*, redémarrage), puis relance la recherche de mises à jour.
 
 ### Manuelle
 
 Télécharger `scripts/NarrowbandStarless.js`, puis le lancer par *Script > Execute Script File*, ou
-ajouter son dossier par *Script > Feature Scripts > Add* pour l'avoir dans *Script > JPS*.
+ajouter son dossier par *Script > Feature Scripts > Add* pour l'avoir dans *Script > JPS*. Garde
+`NarrowbandStarless.xsgn` à côté, pour que sa signature soit vérifiée.
+
+### Base MARS (recommandée, à faire une seule fois)
+
+1. Avec ton compte PixInsight, télécharge les fichiers MARS (`.xmars`) sur la
+   [PixInsight Software Distribution](https://pixinsight.com/dist/) : la version courante des données,
+   plus le fichier complémentaire `MARS-u` s'il est proposé. Le projet : [MARS](https://pixinsight.com/mars/).
+2. Range-les dans un dossier à toi, hors du dossier d'installation de PixInsight, qui est remplacé à
+   chaque réinstallation.
+3. Dans PixInsight, ouvre *Process > MultiscaleGradientCorrection*, clique sur la clé à molette
+   (préférences), *Default MARS Database Files*, ajoute les fichiers `.xmars` et valide.
+4. Configure une base Gaia spectrophotométrique locale (DR4/SP ou DR3/SP, celle de SPCC) dans les
+   préférences du process *Gaia*.
 
 ## Prise en main
 
 1. Ouvrir les trois **masters linéaires avec étoiles** (par exemple `SII_crop`, `Ha_crop`,
    `OIII_crop`). Le script présélectionne les images dont le nom contient SII, Ha ou OIII.
-2. Vérifier l'image de chaque canal dans le groupe *Images* ; décocher un canal pour l'ignorer.
+2. Vérifier l'image de chaque canal dans le groupe *Images* ; décocher un canal pour l'ignorer. Laisser
+   une image Ha choisie : elle guide le retrait de gradient du SII et de l'OIII.
 3. Cocher les outils à lancer. Garder *Travailler sur une copie* pour laisser les sources intactes.
 4. *Exécuter*. L'avancement et les durées s'affichent dans la Process Console.
 
@@ -86,7 +108,8 @@ Le *Mode avancé* affiche :
 
 | Outil | Réglages |
 |---|---|
-| GraXpert | Smoothing, Correction (Subtraction / Division), Show background, Disable GPU acceleration |
+| Retrait de gradient | Méthode du Ha (MultiscaleGradientCorrection / GradientCorrection), méthode de l'OIII (guidé par le Ha / MultiscaleGradientCorrection), Afficher le modèle de gradient |
+| MultiscaleGradientCorrection | ImageSolver même si l'image est déjà résolue (activé par défaut), largeur de tes filtres (Bandwidth) et courbe QE de ton capteur (calibration du flux), Gradient scale, Structure separation, Model smoothness, Edge correction, Edge aggressiveness |
 | BlurXTerminator | Correct Only, Sharpen Stars, Adjust Star Halos, Automatic PSF, PSF Diameter, Sharpen Nonstellar |
 | StarXTerminator | Generate Star Image, Unscreen Stars |
 | Auto STF | Shadows clipping (-2.80 par défaut, en MAD normalisées), Target background (0.25 par défaut) |
@@ -94,43 +117,11 @@ Le *Mode avancé* affiche :
 
 Remarques :
 
-* GraXpert *Smoothing* : la documentation du process GraXpert recommande 0.0 dans la plupart des cas
-  (il ne fait que flouter le modèle de fond). La valeur par défaut est ici 0.2, le réglage de
-  l'auteur.
 * NoiseXTerminator *Intensity/color separation* ne fonctionne que sur une image couleur
   (documentation RC Astro). Désactivé par défaut, car les masters SII, Ha et OIII sont
   monochromes.
 * StarXTerminator *Unscreen Stars* est prévu pour les images étirées ; RC Astro déconseille de
   l'utiliser sur des données linéaires.
-
-## Problème connu : process GraXpert sous Linux
-
-Avec GraXpert 4.0.0 et le build du process GraXpert du 17/10/2026, sous Linux, GraXpert écrit
-`<nom>_GraXpert.xisf` alors que le process cherche `<nom>_graXpert.xisf`. Les noms de fichiers
-Linux tiennent compte de la casse : le résultat n'est jamais chargé et l'image revient inchangée,
-alors que la console annonce un succès. Windows et macOS ne sont pas concernés.
-
-En attendant un process corrigé, un petit lanceur peut renommer la sortie. Faire pointer le process
-GraXpert (ou ton `PATH`) vers un script de ce type, avec ton propre chemin vers l'exécutable
-GraXpert :
-
-```sh
-#!/bin/sh
-<chemin-vers-l-executable-GraXpert> "$@"
-rc=$?
-case "$1" in
-  */Pix[0-9]*.*)
-    base="${1%.*}"
-    for f in "$base"_GraXpert*; do
-      [ -e "$f" ] || continue
-      mv -f -- "$f" "$(printf '%s' "$f" | sed 's/_GraXpert/_graXpert/')"
-    done
-    ;;
-esac
-exit $rc
-```
-
-À retirer dès qu'un process corrigé sort, sinon il casserait à nouveau le process.
 
 ## Licence
 

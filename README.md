@@ -2,47 +2,55 @@
 
 **A PixInsight script that runs the same linear pipeline on each narrowband master.**
 Pick your SII, Ha and OIII images, tick the tools, press *Run*: each channel goes through
-GraXpert background extraction, BlurXTerminator, StarXTerminator and NoiseXTerminator, one after
-the other, with the same settings. The source images are never modified.
+gradient correction, BlurXTerminator, StarXTerminator and NoiseXTerminator, one after the other,
+with the same settings. The source images are never modified.
 
 *Version française : [README.fr.md](README.fr.md)*
 
 Built for the author's own workflow (masters from CommonCrop, then this script, then SHO
 combination). Shared as is.
 
-**Not signed.** This script and its update repository are not code-signed, and they are not covered
-by the author's Certified PixInsight Developer identity. Running it needs the *Allow execution of
-unsigned scripts* security preference of PixInsight (enabled by default).
+The script and its update repository are signed with my Certified PixInsight Developer identity,
+`jps-34`.
 
 ## What it does
 
 For each checked channel, on a copy of the selected view:
 
-1. **GraXpert**: AI background extraction. *Replace image* is always on inside the pipeline, so the
-   next steps work on the corrected image.
+1. **Gradient correction**, with MultiscaleGradientCorrection and the MARS database on Ha, and with the help of
+   the Ha image on SII and OIII.
 2. **BlurXTerminator**: deconvolution.
 3. **StarXTerminator**: star removal (optionally with a separate star image).
-4. **NoiseXTerminator**: noise reduction. NoiseXTerminator runs on the image surrounded by a 32-pixel mirror margin, removed afterwards: without it,
-   NoiseXTerminator leaves colour noise on the outermost rows and columns.
+4. **NoiseXTerminator**: noise reduction, with clean image edges.
 5. **Auto STF** (optional, on by default): a linked automatic screen stretch on each result and
    background model, so the results open ready to inspect. Display only: pixels are not changed.
    Star images are left alone (RC Astro advises against auto-stretching them).
 
 Each tool is run on its own (no ProcessContainer), with the time of each step in the console and
 *Pause/Abort* honoured between steps. Results are named `Starless_SII`, `Starless_Ha` and
-`Starless_OIII` by default (editable). Extra windows are named `Background_<channel>` (GraXpert
-*Show background*) and `Stars_<channel>` (StarXTerminator *Generate Star Image*). The copies keep the
+`Starless_OIII` by default (editable). Extra windows are named `Background_<channel>` (gradient
+model, optional) and `Stars_<channel>` (StarXTerminator *Generate Star Image*). The copies keep the
 FITS keywords and the astrometric solution of their source.
+
+**Keep an Ha image selected, even when you do not process it**: the gradient correction of SII and OIII uses it.
+It must be registered with the other images and have the same dimensions.
 
 ## Requirements
 
 | Item | Version |
 |---|---|
-| PixInsight | 1.9.4 and later (V8 JavaScript engine) |
-| GraXpert process (DeepSkyForge) and GraXpert application | process requires GraXpert 4.0.0 or later |
+| PixInsight | 1.9.6 and later, up to date |
 | BlurXTerminator, StarXTerminator, NoiseXTerminator | RC Astro, licensed separately |
 
 Only the enabled tools need to be installed.
+
+Recommended, for the gradient correction of Ha:
+
+| Item | Role |
+|---|---|
+| MARS database (`.xmars` files) | sky reference of MultiscaleGradientCorrection |
+| Gaia DR4/SP or DR3/SP catalog (local XPSD files) | flux calibration |
+| Gaia DR4 or DR3 catalog (local XPSD files), or an internet connection | ImageSolver; with only a local DR4/SP or DR3/SP database, ImageSolver uses it before going online |
 
 ## Installation
 
@@ -53,19 +61,34 @@ Only the enabled tools need to be installed.
 2. *Resources > Updates > Check for Updates*, then restart PixInsight.
 3. The script appears under *Script > JPS > NarrowbandStarless* (*Script > Utilities* up to 1.0.1).
 
-The repository is not signed: PixInsight only accepts it with the *Allow unsigned update
-repositories* security preference enabled.
+The repository and the script are signed with the identity `jps-34`. If PixInsight reports an **unknown
+code signing identity**, install the PixInsight update first (*Check for Updates*, restart), then check
+for updates again.
 
 ### Manual
 
 Download `scripts/NarrowbandStarless.js`, then either run it with *Script > Execute Script File*, or
-add its folder with *Script > Feature Scripts > Add* so it shows up in *Script > JPS*.
+add its folder with *Script > Feature Scripts > Add* so it shows up in *Script > JPS*. Keep
+`NarrowbandStarless.xsgn` next to it, so that its signature is checked.
+
+### MARS database (recommended, needed once)
+
+1. With your PixInsight account, download the MARS files (`.xmars`) from the
+   [PixInsight Software Distribution](https://pixinsight.com/dist/): the current data release, plus the
+   additional `MARS-u` file if it is offered. More about the project: [MARS](https://pixinsight.com/mars/).
+2. Keep them in a folder of your own, outside the PixInsight installation folder, which is replaced when
+   PixInsight is reinstalled.
+3. In PixInsight, open *Process > MultiscaleGradientCorrection*, click the wrench icon (preferences),
+   *Default MARS Database Files*, add the `.xmars` files and confirm.
+4. Configure a local Gaia spectrophotometric database (DR4/SP or DR3/SP, the one SPCC uses) in the
+   preferences of the *Gaia* process.
 
 ## Quick start
 
 1. Open the three **linear masters with stars** (for example `SII_crop`, `Ha_crop`, `OIII_crop`).
    The script preselects views whose name contains SII, Ha or OIII.
-2. Check each channel's image in the *Images* group; untick a channel to skip it.
+2. Check each channel's image in the *Images* group; untick a channel to skip it. Keep an Ha image
+   selected: it guides the gradient correction of SII and OIII.
 3. Tick the tools to run. Keep *Work on a copy* on to leave the sources untouched.
 4. *Run*. Progress and timings are in the Process Console.
 
@@ -82,7 +105,8 @@ the names used by the tools themselves**, in both languages, so they can be matc
 
 | Tool | Settings |
 |---|---|
-| GraXpert | Smoothing, Correction (Subtraction / Division), Show background, Disable GPU acceleration |
+| Gradient correction | Ha method (MultiscaleGradientCorrection / GradientCorrection), OIII method (guided by Ha / MultiscaleGradientCorrection), Show gradient model |
+| MultiscaleGradientCorrection | ImageSolver even when already solved (on by default), Bandwidth of your filters and QE curve of your sensor (flux calibration), Gradient scale, Structure separation, Model smoothness, Edge correction, Edge aggressiveness |
 | BlurXTerminator | Correct Only, Sharpen Stars, Adjust Star Halos, Automatic PSF, PSF Diameter, Sharpen Nonstellar |
 | StarXTerminator | Generate Star Image, Unscreen Stars |
 | Auto STF | Shadows clipping (default -2.80, in normalized MAD units), Target background (default 0.25) |
@@ -90,8 +114,6 @@ the names used by the tools themselves**, in both languages, so they can be matc
 
 Notes:
 
-* GraXpert *Smoothing*: the GraXpert process documentation recommends 0.0 in most cases (it only
-  blurs the background model). The default here is 0.2, the author's own setting.
 * NoiseXTerminator *Intensity/color separation* only works on color images (RC Astro
   documentation). It is off by default because SII, Ha and OIII masters are monochrome.
 * StarXTerminator *Unscreen Stars* is meant for stretched images; RC Astro recommends not using it on

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 (2026-12-29)
+* Version number aligned with BroadbandStarless. Versions 1.2 to 1.5 do not exist.
+* New gradient correction: GraXpert is no longer needed. Keep an Ha image selected.
+* PixInsight 1.9.6 or later, up to date, is required. A MARS database is recommended.
+* Signed with my CPD identity `jps-34`.
+
 ## 1.1.0 (2026-12-12)
 * NoiseXTerminator runs on the image surrounded by a 32-pixel mirror margin, removed afterwards. The outermost rows
   and columns no longer get colour noise. Image size and pixel registration are unchanged.
