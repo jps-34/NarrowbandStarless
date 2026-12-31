@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0 (2026-12-31)
+* Masters already drizzle 2x are recognized: the stars are removed at 2x and the result is given at 1x. This can be
+  switched off to keep the 2x size.
+* The dialog shows the width of the stars of each master, and suggests drizzle 2x when they are small.
+* Gradient correction of OIII: new choice *Mean of both* in advanced mode.
+* New option *More accuracy (experimental)*, off by default: recovers thin nebula filaments that StarXTerminator may
+  remove with the stars. Needs StarNet2. In advanced mode, the recovered filaments can be shown in their own window.
+
 ## 1.6.0 (2026-12-29)
 * Version number aligned with BroadbandStarless. Versions 1.2 to 1.5 do not exist.
 * New gradient correction. Keep an Ha image selected.

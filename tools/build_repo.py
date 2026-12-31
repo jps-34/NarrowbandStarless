@@ -33,7 +33,9 @@ PACKAGES = [
                 "and NoiseXTerminator, then an optional auto STF. Views picked manually, main settings of each tool in advanced "
                 "mode, source images left untouched (work on copies). English or French interface. "
                 "Requires the RC Astro tools; a MARS database is recommended. "
-                "Installs under Script > JPS > NarrowbandStarless.",
+                "Installs under Script > JPS > NarrowbandStarless."
+                " Masters already drizzle 2x are recognized: stars removed at 2x, result at 1x. "
+                "Optional More accuracy (experimental, needs StarNet2): recovers thin nebula filaments.",
     },
 ]
 NOTICE = "Copyright (c) 2026 Jacques Pouyaud. GNU GPL v3 or later. Source: https://github.com/{user}/" + NAME

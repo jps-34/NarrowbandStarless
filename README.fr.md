@@ -42,6 +42,7 @@ Elle doit être alignée sur les autres et avoir les mêmes dimensions.
 |---|---|
 | PixInsight | 1.9.6 et suivants, à jour |
 | BlurXTerminator, StarXTerminator, NoiseXTerminator | RC Astro, licences à part |
+| StarNet2 | optionnel, seulement pour *Plus de précision* ; carte graphique fortement conseillée |
 
 Seuls les outils activés doivent être installés.
 
@@ -108,15 +109,26 @@ Le *Mode avancé* affiche :
 
 | Outil | Réglages |
 |---|---|
-| Retrait de gradient | Méthode du Ha (MultiscaleGradientCorrection / GradientCorrection), méthode de l'OIII (guidé par le Ha / MultiscaleGradientCorrection), Afficher le modèle de gradient |
+| Retrait de gradient | Méthode du Ha (MultiscaleGradientCorrection / GradientCorrection), méthode de l'OIII (guidé par le Ha / MultiscaleGradientCorrection / moyenne des deux), Afficher le modèle de gradient |
 | MultiscaleGradientCorrection | ImageSolver même si l'image est déjà résolue (activé par défaut), largeur de tes filtres (Bandwidth) et courbe QE de ton capteur (calibration du flux), Gradient scale, Structure separation, Model smoothness, Edge correction, Edge aggressiveness |
 | BlurXTerminator | Correct Only, Sharpen Stars, Adjust Star Halos, Automatic PSF, PSF Diameter, Sharpen Nonstellar |
-| StarXTerminator | Generate Star Image, Unscreen Stars |
+| StarXTerminator | Generate Star Image, Unscreen Stars, Afficher les filaments récupérés (*Plus de précision*) |
 | Auto STF | Shadows clipping (-2.80 par défaut, en MAD normalisées), Target background (0.25 par défaut) |
 | NoiseXTerminator | Intensity/color separation, Frequency separation, puis uniquement les réglages utilisés par ce mode (Denoise ; Denoise HF / LF ; Denoise HF / LF intensity et color), Frequency scale, Detail, Iterations |
 
 Remarques :
 
+* **Masters drizzle 2x.** Uniquement si tes masters sont déjà en drizzle 2x : les étoiles sont retirées en 2x et le résultat a
+  les dimensions d'un master normal. Décoche l'option pour garder la taille 2x. Les masters sont reconnus grâce à leur
+  historique PixInsight : une image refaite par un autre logiciel est traitée comme un master normal.
+* **OIII sans Ha.** Si une zone riche en OIII et pauvre en Ha perd de la lumière, essaie *Moyenne des deux* pour le gradient de
+  l'OIII.
+* **Petites étoiles.** Le dialogue affiche la largeur des étoiles. Sous 2,5 pixels, un master drizzle 2x donne un retrait plus
+  propre.
+* **Plus de précision (expérimental).** StarXTerminator peut retirer de fins filaments de nébuleuse avec les étoiles ; cette
+  option les récupère. Elle est faite pour les champs riches en filaments. Compare avec le résultat normal. *Afficher les
+  filaments récupérés* ouvre une fenêtre `Filaments_<canal>` avec uniquement ce qui a été ajouté : tout ce qui est noir n'a
+  pas été modifié.
 * NoiseXTerminator *Intensity/color separation* ne fonctionne que sur une image couleur
   (documentation RC Astro). Désactivé par défaut, car les masters SII, Ha et OIII sont
   monochromes.

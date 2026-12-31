@@ -4,12 +4,13 @@
 #feature-info  Runs the same linear pipeline on each narrowband master (SII, Ha, \
    OIII): gradient correction, BlurXTerminator, StarXTerminator and \
    NoiseXTerminator, one channel after the other, then an optional auto STF on the \
-   results. The views are picked manually, \
+   results. Masters already drizzle 2x are recognized. Optional, experimental: recovery \
+   of thin nebula filaments (needs StarNet2). The views are picked manually, \
    the main settings of each tool are reachable in advanced mode, and the source \
    images are left untouched (work on copies). Interface in English or French.
 
 /*
- * NarrowbandStarless.js  v1.6.0
+ * NarrowbandStarless.js  v1.7.0
  * Copyright (c) 2026 Jacques Pouyaud.
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Free software under the GNU General Public License, version 3 or (at your
@@ -18,7 +19,8 @@
  * under the direction of Jacques Pouyaud.
  * https://github.com/jps-34/NarrowbandStarless
  *
- * v1.6.0: new gradient correction without GraXpert; PixInsight 1.9.6 or later.
+ * v1.7.0: drizzle 2x masters, star width check, More accuracy (experimental).
+ * v1.6.0: new gradient correction; PixInsight 1.9.6 or later.
  * v1.1.0: NoiseXTerminator runs inside a mirror margin: clean image edges.
  * v1.0.4: settings in a scrolled area.
  * v1.0.3: Return in an edit box runs no button.
@@ -29,8 +31,10 @@
  *   1. gradient correction (the Ha image is also used for SII and OIII);
  *   2. BlurXTerminator;
  *   3. StarXTerminator (starless; optional star image);
- *   4. NoiseXTerminator;
- *   5. optional auto STF (linked) on the result and the background models.
+ *   4. drizzle 2x masters: reduction to 1x;
+ *   5. optional, experimental: thin filaments completed with StarNet2;
+ *   6. NoiseXTerminator;
+ *   7. optional auto STF (linked) on the result and the background models.
  * Each tool is instantiated and executed on its own (no ProcessContainer), with
  * per-step timing and abort between steps. Extra windows created by a step are
  * renamed: Background_<channel> (gradient model) and Stars_<channel> (StarXTerminator).
@@ -42,7 +46,7 @@
  * BlurXTerminator, StarXTerminator and NoiseXTerminator processes. Recommended
  * for the gradient correction of Ha: a MARS database configured in the
  * MultiscaleGradientCorrection process and a local Gaia spectrophotometric
- * database (DR4/SP or DR3/SP).
+ * database (DR4/SP or DR3/SP). Optional: StarNet2, for More accuracy.
  */
 
 // Plate solving engine of PixInsight (no dialog). This library is signed on its
@@ -54,7 +58,7 @@
 #include <pjsr/UndoFlag.jsh>
 
 var SCRIPT_TITLE = "NarrowbandStarless";
-var SCRIPT_VERSION = "1.6.0";
+var SCRIPT_VERSION = "1.7.0";
 var LANG_KEY = "NarrowbandStarless/language";
 var SETTINGS_KEY = "NarrowbandStarless/settings";
 var LANG = "en";
@@ -129,7 +133,7 @@ var DEFAULTS = {
    // Gradient correction
    gradEnabled: true,
    gradHa: "MGC",             // "MGC" or "GC" (GradientCorrection)
-   gradO: "guided",           // "guided" (by Ha) or "MGC"
+   gradO: "guided",           // "guided" (by Ha), "MGC" or "mean" (of both)
    gradShowModel: false,
    solveForce: true,          // solve again even when already solved
    spfcBandwidth: 3,          // filter bandwidth for the flux calibration, nm
@@ -151,6 +155,9 @@ var DEFAULTS = {
    sxtEnabled: true,
    sxtGenerateStars: false,
    sxtUnscreen: false,
+   drizzleReduce: true,       // drizzle 2x masters: stars removed at 2x, result at 1x
+   moreAccuracy: false,       // experimental: thin filaments completed with StarNet2
+   showFilaments: false,      // More accuracy: show what was added to the StarXTerminator result
    // NoiseXTerminator (intensity/color separation needs a color image: off for mono masters)
    nxtEnabled: true,
    nxtColorSep: false,
@@ -175,6 +182,9 @@ var DEFAULTS = {
 
 // Values of the Gradient scale combo box of MultiscaleGradientCorrection.
 var MGC_SCALES = [ 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192 ];
+
+// OIII methods, in the order of the dialog.
+var GRAD_O = [ "guided", "MGC", "mean" ];
 
 var TP = {};
 
@@ -294,7 +304,7 @@ function guessView( channel )
    for ( var i = 0; i < ws.length; ++i )
    {
       var id = ws[i].mainView.id;
-      if ( /^(Starless|Stars|Background)_/i.test( id ) )
+      if ( /^(Starless|Stars|Background|Filaments)_/i.test( id ) )
          continue;
       if ( channel.pattern.test( id ) )
          return ws[i].mainView;
@@ -328,6 +338,113 @@ function duplicateView( view, newId )
 function errorBox( text )
 {
    ( new MessageBox( "<p>" + text + "</p>", SCRIPT_TITLE, StdIcon.Error, StdButton.Ok ) ).execute();
+}
+
+// ============================================================================
+// Star width and drizzle
+// ============================================================================
+
+// Under this star width, in pixels, the stars are too small to be removed cleanly:
+// the dialog suggests a drizzle 2x master.
+var SMALL_STARS = 2.5;
+
+function medianOfSamples( a )
+{
+   var s = Float32Array.from( a ).sort();
+   return s.length > 0 ? s[s.length >> 1] : 0;
+}
+
+function madOfSamples( a, m )
+{
+   return 1.4826 * medianOfSamples( a.map( function( v ) { return Math.abs( v - m ); } ) );
+}
+
+// Median FWHM of the stars, in pixels, on the center of the image. For each bright,
+// unsaturated and isolated peak: Gaussian through its three central samples, on both
+// axes. Returns 0 when there are not enough stars.
+function measureStarWidth( view )
+{
+   var img = view.image;
+   var W = Math.min( 3000, img.width ), H = Math.min( 3000, img.height );
+   if ( W < 64 || H < 64 )
+      return 0;
+   var x0 = ( img.width - W ) >> 1, y0 = ( img.height - H ) >> 1;
+   var a = new Float32Array( W*H );
+   img.getSamples( a, new Rect( x0, y0, x0 + W, y0 + H ), img.isColor ? 1 : 0 );
+
+   var sub = [], maximum = 0;
+   for ( var k = 0; k < a.length; ++k )
+   {
+      if ( k % 53 == 0 )
+         sub.push( a[k] );
+      if ( a[k] > maximum )
+         maximum = a[k];
+   }
+   sub = Float32Array.from( sub );
+   var background = medianOfSamples( sub );
+   var low = background + 60*madOfSamples( sub, background ), high = 0.5*maximum;
+
+   var ring = [ [10,0], [0,10], [-10,0], [0,-10], [10,10], [-10,-10], [10,-10], [-10,10] ];
+   var widths = [];
+   for ( var y = 12; y < H - 12; ++y )
+      for ( var x = 12; x < W - 12; ++x )
+      {
+         var c = a[y*W + x];
+         if ( !( c >= low ) || c > high )
+            continue;
+         var peak = true;
+         for ( var j = -3; j <= 3 && peak; ++j )
+            for ( var i = -3; i <= 3; ++i )
+               if ( ( i != 0 || j != 0 ) && a[( y + j )*W + x + i] >= c )
+               {
+                  peak = false;
+                  break;
+               }
+         if ( !peak )
+            continue;
+         var b = ring.map( function( q ) { return a[( y + q[1] )*W + x + q[0]]; } )
+                     .sort( function( p, q ) { return p - q; } )[3];
+         var variance = 0;
+         [ 1, W ].forEach( function( o ) {
+            var p = Math.max( a[y*W + x - o] - b, 1e-9 ), n = Math.max( a[y*W + x + o] - b, 1e-9 );
+            variance += 0.5/Math.max( 2*Math.log( c - b ) - Math.log( p ) - Math.log( n ), 1e-3 );
+         } );
+         widths.push( 2.3548*Math.sqrt( variance ) );
+      }
+   return widths.length >= 20 ? medianOfSamples( widths ) : 0;
+}
+
+// Drizzle scale of a master, read from its processing history (1 when not drizzled).
+function drizzleScale( view )
+{
+   try
+   {
+      var history = view.initialProcessing;
+      for ( var i = 0; history != null && i < history.length; ++i )
+      {
+         var P = history.at( i );
+         if ( P.processId() == "DrizzleIntegration" )
+            return P.scale;
+      }
+   }
+   catch ( e ) {}
+   return 1;
+}
+
+function isDrizzle2x( view )
+{
+   return Math.abs( drizzleScale( view ) - 2 ) < 0.01;
+}
+
+// Mean of 2x2 pixels: from a drizzle 2x image back to the native size.
+function reduceByTwo( view )
+{
+   var P = new IntegerResample;
+   P.zoomFactor = -2;
+   P.downsamplingMode = IntegerResample.Average;
+   P.noGUIMessages = true;
+   if ( !P.executeOn( view ) )
+      throw new Error( L( "La réduction en 1x a échoué", "The reduction to 1x failed" ) );
 }
 
 // ============================================================================
@@ -942,10 +1059,46 @@ function haGuide( kind, ctx )
    return ctx.guides[kind];
 }
 
-function correctLine( view, key, ctx )
+// OIII: mean of the two methods. Falls back on the one that worked.
+function correctWithMean( view, ctx )
 {
+   var other = duplicateView( view, "OIII_MGC_tmp" );
+   try
+   {
+      var reason = ctx.haView == null ? L( "aucune image Ha choisie.", "no Ha image selected." ) :
+                                        correctWithMGC( other.mainView, "OIII", ctx );
+      var method = correctLine( view, "OIII", ctx, "guided" );
+      if ( reason.length > 0 )
+      {
+         nbWarn( L( "OIII : moyenne impossible. ", "OIII: no mean of both. " ) + reason );
+         return method;
+      }
+      var PM = new PixelMath;
+      PM.useSingleExpression = true;
+      PM.expression = "( $T + " + other.mainView.id + " )/2";
+      PM.createNewImage = false;
+      PM.rescale = false;
+      PM.truncate = false;
+      if ( !PM.executeOn( view, false ) )
+         throw new Error( L( "OIII : PixelMath a échoué", "OIII: PixelMath failed" ) );
+      if ( !view.window.hasAstrometricSolution && other.hasAstrometricSolution )
+         view.window.copyAstrometricSolution( other );
+      return L( "moyenne de MultiscaleGradientCorrection et du guidage par le Ha",
+                "mean of MultiscaleGradientCorrection and of the Ha guide" );
+   }
+   finally
+   {
+      other.forceClose();
+   }
+}
+
+function correctLine( view, key, ctx, mode )
+{
+   mode = mode || ctx.p.gradO;
+   if ( key == "OIII" && mode == "mean" )
+      return correctWithMean( view, ctx );
    var useMGC = key == "OIII", reason;
-   if ( useMGC && ctx.p.gradO == "MGC" )
+   if ( useMGC && mode == "MGC" )
    {
       reason = correctWithMGC( view, key, ctx );
       if ( reason.length == 0 )
@@ -1126,6 +1279,451 @@ function makeNoiseX( p )
    return P;
 }
 
+// ============================================================================
+// More accuracy (experimental): thin filaments
+// ============================================================================
+
+function starNet2Available()
+{
+   return typeof StarNet2 != "undefined";
+}
+
+function makeStarNet2()
+{
+   var P = new StarNet2;
+   P.mask = false;
+   P.linear = true;
+   P.unscreen = false;
+   P.upsample = false;
+   P.restoreClippedPixels = true;
+   P.highlightProtection = true;
+   P.shadows_clipping = -2.8;
+   P.target_background = 0.25;
+   return P;
+}
+
+// All lengths are in star widths, all levels in units of the noise of the image.
+var FILAMENT = {
+   segment: 12,       // straight segment that must fit in a line
+   minLength: 30,     // shortest line
+   minRatio: 4,       // length / width
+   maxWidth: 6,       // radius of the disc that must not fit in it
+   starRatio: 3,      // length / width of any star it touches
+   minJoined: 8,      // shortest piece that can continue a line
+   join: 6,           // largest gap between a line and its continuation
+   bridge: 16         // largest gap closed under a star
+};
+
+var FilamentRecovery = class {
+constructor( starWidth )
+{
+   this.fw = starWidth;
+   this.windows = [];
+}
+
+// --- working images ---------------------------------------------------------
+
+copy( view )
+{
+   var img = view.image;
+   var w = new ImageWindow( img.width, img.height, 1, 32, true, false, uniqueId( "Filament_tmp" ) );
+   this.windows.push( w );
+   w.mainView.beginProcess( UndoFlag.NoSwapFile );
+   w.mainView.image.assign( img );
+   w.mainView.endProcess();
+   return w.mainView;
+}
+
+release( view )
+{
+   this.windows = this.windows.filter( function( w ) { return w.mainView.id != view.id; } );
+   view.window.forceClose();
+}
+
+close()
+{
+   this.windows.forEach( function( w ) { try { w.forceClose(); } catch ( e ) {} } );
+   this.windows = [];
+}
+
+run( P, view )
+{
+   if ( !P.executeOn( view, false ) )
+      throw new Error( P.processId() + L( " a échoué", " failed" ) );
+   return view;
+}
+
+math( view, expression, symbols )
+{
+   var P = new PixelMath;
+   P.useSingleExpression = true;
+   P.expression = expression;
+   P.symbols = symbols || "";
+   P.createNewImage = false;
+   P.rescale = false;
+   P.truncate = false;
+   return this.run( P, view );
+}
+
+smooth( view, sigma )
+{
+   var P = new Convolution;
+   P.mode = Convolution.Parametric;
+   P.sigma = sigma;
+   P.shape = 2;
+   P.aspectRatio = 1;
+   P.rotationAngle = 0;
+   return this.run( P, view );
+}
+
+samples( view )
+{
+   var a = new Float32Array( view.image.width*view.image.height );
+   view.image.getSamples( a );
+   return a;
+}
+
+setSamples( view, a )
+{
+   view.beginProcess( UndoFlag.NoSwapFile );
+   view.image.setSamples( a );
+   view.endProcess();
+   return view;
+}
+
+// --- morphology -------------------------------------------------------------
+
+disc( radius )
+{
+   var n = 2*Math.floor( radius ) + 1, h = ( n - 1 )/2, t = [];
+   for ( var y = 0; y < n; ++y )
+      for ( var x = 0; x < n; ++x )
+         t.push( ( x - h )*( x - h ) + ( y - h )*( y - h ) <= radius*radius + 0.5 ? 1 : 0 );
+   return { size: n, table: t };
+}
+
+// Large discs are applied as a sequence: a structuring element stops at 25 pixels.
+discs( radius )
+{
+   var list = [];
+   for ( ; radius > 12; radius -= 12 )
+      list.push( this.disc( 12 ) );
+   if ( radius >= 1 )
+      list.push( this.disc( radius ) );
+   return list;
+}
+
+segment( n, angle )
+{
+   var h = ( n - 1 )/2, t = new Array( n*n ).fill( 0 );
+   for ( var k = 0; k < 4*n; ++k )
+   {
+      var u = -h + 2*h*k/( 4*n - 1 );
+      t[Math.round( h + u*Math.sin( angle ) )*n + Math.round( h + u*Math.cos( angle ) )] = 1;
+   }
+   return { size: n, table: t };
+}
+
+// Segments of the given length in 12 directions, each as a sequence of short ones.
+segments( length )
+{
+   var n = Math.round( length ) | 1;
+   var pieces = Math.ceil( ( n - 1 )/24 );
+   var size = Math.min( 25, Math.max( 3, Math.round( ( n - 1 )/pieces ) + 1 | 1 ) );
+   var list = [];
+   for ( var k = 0; k < 12; ++k )
+      list.push( new Array( pieces ).fill( this.segment( size, Math.PI*k/12 ) ) );
+   return list;
+}
+
+morphology( view, operator, elements )
+{
+   for ( var i = 0; i < elements.length; ++i )
+      if ( elements[i].size >= 3 )
+      {
+         var P = new MorphologicalTransformation;
+         P.operator = MorphologicalTransformation[operator];
+         P.structureName = "";
+         P.structureSize = elements[i].size;
+         P.structureWayTable = [ [ elements[i].table ] ];
+         this.run( P, view );
+      }
+   return view;
+}
+
+// Best of 12 directions of an opening (first = "Erosion") or a closing (first = "Dilation").
+alongLines( view, length, first )
+{
+   var second = first == "Erosion" ? "Dilation" : "Erosion", best = null;
+   var list = this.segments( length );
+   for ( var k = 0; k < list.length; ++k )
+   {
+      var t = this.morphology( this.morphology( this.copy( view ), first, list[k] ), second, list[k] );
+      if ( best == null )
+         best = t;
+      else
+      {
+         this.math( best, "max( $T, " + t.id + " )" );
+         this.release( t );
+      }
+      checkAbort();
+   }
+   return best;
+}
+
+// --- selection of the lines -------------------------------------------------
+
+// Connected piece of the map v (1 = candidate, 2 = visited) that starts at pixel k0.
+piece( v, W, H, k0, stack )
+{
+   var n = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0, x, y;
+   var x0 = W, x1 = 0, y0 = H, y1 = 0;
+   stack[n++] = k0;
+   v[k0] = 2;
+   for ( var q = 0; q < n; ++q )
+   {
+      x = stack[q] % W;
+      y = ( stack[q] - x )/W;
+      sx += x;
+      sy += y;
+      x0 = Math.min( x0, x ); x1 = Math.max( x1, x );
+      y0 = Math.min( y0, y ); y1 = Math.max( y1, y );
+      for ( var j = Math.max( 0, y - 1 ); j <= Math.min( H - 1, y + 1 ); ++j )
+         for ( var i = Math.max( 0, x - 1 ); i <= Math.min( W - 1, x + 1 ); ++i )
+            if ( v[j*W + i] == 1 )
+            {
+               v[j*W + i] = 2;
+               stack[n++] = j*W + i;
+            }
+   }
+   sx /= n;
+   sy /= n;
+   for ( var p = 0; p < n; ++p )
+   {
+      x = stack[p] % W;
+      y = ( stack[p] - x )/W - sy;
+      x -= sx;
+      xx += x*x;
+      yy += y*y;
+      xy += x*y;
+   }
+   xx /= n;
+   yy /= n;
+   xy /= n;
+   var length = Math.sqrt( 12*( ( xx + yy )/2 + Math.sqrt( ( xx - yy )*( xx - yy )/4 + xy*xy ) ) );
+   return { pixels: stack.slice( 0, n ), length: length, width: n/Math.max( length, 1 ),
+            x0: x0, y0: y0, x1: x1, y1: y1 };
+}
+
+// True when the piece touches a star wider than a third of its length: an arc drawn
+// around a star, not a filament that goes on behind it.
+aroundStar( piece, stars, level, W, H )
+{
+   var side = Math.max( 3, Math.round( 0.8*piece.length/FILAMENT.starRatio ) ), g = side + 2;
+   var x0 = Math.max( 0, piece.x0 - g ), y0 = Math.max( 0, piece.y0 - g );
+   var w = Math.min( W - 1, piece.x1 + g ) - x0 + 2, h = Math.min( H - 1, piece.y1 + g ) - y0 + 2;
+   var S = new Float64Array( w*h ), T = new Float64Array( w*h ), on = new Uint8Array( w*h );
+   for ( var p = 0; p < piece.pixels.length; ++p )
+   {
+      var px = piece.pixels[p] % W, py = ( piece.pixels[p] - px )/W;
+      on[( py - y0 + 1 )*w + px - x0 + 1] = 1;
+   }
+   for ( var y = 1; y < h; ++y )
+      for ( var x = 1; x < w; ++x )
+      {
+         var k = y*w + x;
+         S[k] = ( stars[( y + y0 - 1 )*W + x + x0 - 1] > level ? 1 : 0 ) + S[k - 1] + S[k - w] - S[k - w - 1];
+         T[k] = on[k] + T[k - 1] + T[k - w] - T[k - w - 1];
+      }
+   var m = Math.ceil( this.fw );
+   for ( var v = 0; v + side < h; ++v )
+      for ( var u = 0; u + side < w; ++u )
+         if ( S[( v + side )*w + u + side] - S[v*w + u + side] - S[( v + side )*w + u] + S[v*w + u] >= 0.95*side*side )
+         {
+            var u0 = Math.max( 0, u - m ), v0 = Math.max( 0, v - m );
+            var u1 = Math.min( w - 1, u + side + m ), v1 = Math.min( h - 1, v + side + m );
+            if ( T[v1*w + u1] - T[v0*w + u1] - T[v1*w + u0] + T[v0*w + u0] > 0 )
+               return true;
+         }
+   return false;
+}
+
+// Keeps in the map only the filaments and their continuations. Returns their number.
+selectLines( map, stars, noise )
+{
+   var fw = this.fw, W = map.image.width, H = map.image.height;
+   var v = this.samples( map ), stack = new Int32Array( W*H ), kept = 0, others = [];
+   for ( var k = 0; k < v.length; ++k )
+   {
+      if ( v[k] != 1 )
+         continue;
+      var p = this.piece( v, W, H, k, stack );
+      if ( p.length >= FILAMENT.minLength*fw && p.length >= FILAMENT.minRatio*p.width &&
+           !this.aroundStar( p, stars, 10*noise, W, H ) )
+         ++kept;
+      else
+      {
+         if ( p.length >= FILAMENT.minJoined*fw )
+            others.push( p.pixels );
+         for ( var i = 0; i < p.pixels.length; ++i )
+            v[p.pixels[i]] = 0;
+      }
+   }
+   for ( var k = 0; k < v.length; ++k )
+      if ( v[k] != 0 )
+         v[k] = 1;
+
+   // A piece next to a filament is its continuation, up to a star and behind it.
+   for ( var round = 0; round < 3 && kept > 0 && others.length > 0; ++round )
+   {
+      var t = this.morphology( this.setSamples( this.copy( map ), v ), "Dilation", this.discs( FILAMENT.join*fw ) );
+      var near = this.samples( t );
+      this.release( t );
+      var rest = others.filter( function( pixels ) {
+         if ( !pixels.some( function( k ) { return near[k] > 0.5; } ) )
+            return true;
+         pixels.forEach( function( k ) { v[k] = 1; } );
+         return false;
+      } );
+      if ( rest.length == others.length )
+         break;
+      others = rest;
+   }
+   this.setSamples( map, v );
+   return kept;
+}
+
+// --- main -------------------------------------------------------------------
+
+// starless: result of StarXTerminator, completed in place. withStars: the same image
+// before the star removal. other: result of StarNet2. Returns the number of filaments.
+recover( starless, withStars, other )
+{
+   var fw = this.fw;
+   var base = this.smooth( this.copy( starless ), 0.8*fw );
+   var t = this.math( this.smooth( this.copy( base ), 3*fw ), base.id + " - $T" );
+   var s = this.samples( t ).filter( function( v, k ) { return k % 23 == 0; } );
+   this.release( t );
+   var noise = madOfSamples( s, medianOfSamples( s ) );
+
+   // What only StarNet2 has kept, where it stands out of what it leaves all around.
+   var extra = this.math( this.smooth( this.copy( other ), 0.8*fw ), "max( 0, $T - " + base.id + " )" );
+   t = this.smooth( this.math( this.copy( extra ), "min( $T, " + 3*noise + " )" ), 12*fw );
+   this.math( extra, "iif( $T > 2.5*" + t.id + ", $T, 0 )" );
+   this.release( t );
+
+   // Long and thin: a segment fits in it, a large disc does not.
+   var line = this.alongLines( extra, FILAMENT.segment*fw, "Erosion" );
+   var d = this.discs( FILAMENT.maxWidth*fw );
+   var broad = this.morphology( this.morphology( this.copy( extra ), "Erosion", d ), "Dilation", d );
+   var map = this.math( this.copy( line ), "iif( $T > " + noise + " && " + broad.id + " < 0.6*$T, 1, 0 )" );
+   this.release( broad );
+   checkAbort();
+
+   t = this.smooth( this.math( this.copy( withStars ), "$T - " + other.id ), 0.8*fw );
+   var stars = this.samples( t );
+   this.release( t );
+   var count = this.selectLines( map, stars, noise );
+   if ( count == 0 )
+      return 0;
+   this.smooth( this.morphology( map, "Dilation", [ this.disc( 1.2*fw ) ] ), 0.6*fw );
+   checkAbort();
+
+   // Under a star, the line is bridged along its direction.
+   t = this.math( this.copy( line ), "$T*min( 1, " + map.id + " )" );
+   var bridge = this.alongLines( t, FILAMENT.bridge*fw, "Dilation" );
+   var under = this.math( this.smooth( this.copy( withStars ), 0.8*fw ),
+      "min( 1, max( 0, ( $T - " + base.id + " - " + extra.id + " )/" + 20*noise + " - 1 ) )" );
+   this.morphology( under, "Dilation", [ this.disc( fw ) ] );
+
+   // The level of the line limits what is added: a star left on it does not come back.
+   this.math( starless,
+      "k = min( 1, max( 0, " + map.id + " ) );" +
+      "m = k*iif( " + extra.id + " > 1.6*" + line.id + ", " + line.id + ", " + other.id + " - $T );" +
+      "u = min( 1, max( 0, " + under.id + " ) )*" + bridge.id + ";" +
+      "$T + max( u, m )", "k, m, u" );
+   return count;
+}
+};
+
+// Display of the added light: black where nothing was added, no change to the pixels.
+function showAdded( window )
+{
+   var view = window.mainView, a = new Float32Array( view.image.width*view.image.height );
+   view.image.getSamples( a );
+   var added = a.filter( function( v ) { return v > 1e-6; } );
+   var level = medianOfSamples( added );
+   if ( level > 0 )
+   {
+      var m = mtf( 0.25, level );
+      var stf = new ScreenTransferFunction;
+      stf.STF = [ [ 0, 1, m, 0, 1 ], [ 0, 1, m, 0, 1 ], [ 0, 1, m, 0, 1 ], [ 0, 1, 0.5, 0, 1 ] ];
+      stf.executeOn( view );
+   }
+   window.show();
+   nbLog( L( "Fenêtre annexe : ", "Extra window: " ) + view.id );
+}
+
+// Completes a starless image. A problem here never stops the run: the StarXTerminator
+// result is kept as it is.
+// With mapId, also creates a window with exactly what was added to the starless image.
+function recoverFilaments( starless, withStars, starWidth, mapId )
+{
+   var map = mapId.length > 0 ? duplicateView( starless, mapId ) : null;
+   var other = duplicateView( withStars, "StarNet2_tmp" );
+   var recovery = new FilamentRecovery( starWidth );
+   try
+   {
+      if ( withStars.image.width != starless.image.width || withStars.image.height != starless.image.height )
+         throw new Error( L( "dimensions différentes", "different dimensions" ) );
+      if ( !makeStarNet2().executeOn( other.mainView ) )
+         throw new Error( L( "StarNet2 a échoué", "StarNet2 failed" ) );
+      checkAbort();
+      var n = recovery.recover( starless, withStars, other.mainView );
+      nbLog( format( L( "Filaments récupérés : %d", "Filaments recovered: %d" ), n ) );
+      if ( map != null && n > 0 )
+      {
+         recovery.math( map.mainView, starless.id + " - $T" );
+         showAdded( map );
+         map = null;
+      }
+   }
+   catch ( e )
+   {
+      checkAbort();
+      nbWarn( L( "Filaments non récupérés, résultat de StarXTerminator conservé. ",
+                 "Filaments not recovered, StarXTerminator result kept. " ) + nbErrText( e ) );
+   }
+   finally
+   {
+      recovery.close();
+      other.forceClose();
+      if ( map != null )
+         map.forceClose();
+   }
+}
+
+// The reduction to 1x drops the astrometric solution: the reduced image with stars is
+// solved again, and its solution is given to the starless and star images.
+function solveReduced( window )
+{
+   try
+   {
+      runImageSolver( window );
+   }
+   catch ( e )
+   {
+      checkAbort();
+   }
+   if ( !window.hasAstrometricSolution )
+      console.warningln( "<end><cbr>** " + L( "Solution astrométrique perdue à la réduction en 1x : relance ImageSolver sur l'image avec étoiles.",
+                                              "Astrometric solution lost by the reduction to 1x: run ImageSolver again on the image with stars." ) );
+}
+
+// ============================================================================
+// Steps
+// ============================================================================
+
 // Steps in execution order. 'extraPrefix' names any extra window a step creates.
 // StarXTerminator star images get no auto STF: RC Astro advises against it, the
 // tool translates the STF of the source image to the star image.
@@ -1134,7 +1732,7 @@ function buildSteps( p )
    var steps = [];
    if ( p.gradEnabled ) steps.push( { name: L( "Retrait de gradient", "Gradient correction" ), gradient: true, extraPrefix: "" } );
    if ( p.bxtEnabled ) steps.push( { name: "BlurXTerminator",  make: makeBlurX,    extraPrefix: "" } );
-   if ( p.sxtEnabled ) steps.push( { name: "StarXTerminator",  make: makeStarX,    extraPrefix: "Stars_" } );
+   if ( p.sxtEnabled ) steps.push( { name: "StarXTerminator",  make: makeStarX,    extraPrefix: "Stars_", stars: true } );
    if ( p.nxtEnabled ) steps.push( { name: "NoiseXTerminator", make: makeNoiseX,   extraPrefix: "" } );
    return steps;
 }
@@ -1193,6 +1791,27 @@ function processJob( job, steps, p, ctx )
    var t0 = Date.now();
    var target = job.view;
    var backgrounds = [];
+   var reduce = p.drizzleReduce && isDrizzle2x( job.view );
+   var accurate = p.sxtEnabled && p.moreAccuracy;
+   var starWidth = measureStarWidth( job.view );
+   if ( starWidth > 0 )
+      nbLog( format( L( "Largeur des étoiles : %.1f px", "Star width: %.1f px" ), starWidth ) );
+   if ( starWidth > 0 && starWidth < SMALL_STARS && !isDrizzle2x( job.view ) )
+      nbWarn( L( "Petites étoiles : un master drizzle 2x donne un retrait plus propre.",
+                 "Small stars: a drizzle 2x master gives a cleaner star removal." ) );
+   if ( reduce )
+      starWidth /= 2;
+   if ( accurate )
+   {
+      var problem = !starNet2Available() ? L( "StarNet2 n'est pas installé.", "StarNet2 is not installed." ) :
+                    job.view.image.isColor ? L( "l'image doit être monochrome.", "the image must be monochrome." ) :
+                    starWidth == 0 ? L( "pas assez d'étoiles à mesurer.", "not enough stars to measure." ) : "";
+      if ( problem.length > 0 )
+      {
+         nbWarn( L( "More accuracy ignoré : ", "More accuracy skipped: " ) + problem );
+         accurate = false;
+      }
+   }
    if ( p.workOnCopy )
    {
       var w = duplicateView( job.view, job.outputId + "_wip" );
@@ -1200,45 +1819,106 @@ function processJob( job, steps, p, ctx )
       target = w.mainView;
    }
 
-   for ( var s = 0; s < steps.length; ++s )
+   var withStars = null, starImage = null;
+   try
    {
-      var step = steps[s];
-      nbLog( "<end><cbr><b>--- " + job.label + " : " + step.name + "</b>" );
-      var before = windowIdSet();
-      var t = Date.now();
-
-      if ( step.gradient )
+      // The reduction to 1x takes place right before NoiseXTerminator.
+      var finishStars = function()
       {
-         var model = runGradientStep( target, job.key, ctx );
-         if ( model != null )
-            backgrounds.push( model );
-      }
-      else
-      {
-         var proc = step.make( p );
-         if ( !( step.make === makeNoiseX ? executeNoiseXMirrored( proc, target ) : proc.executeOn( target ) ) )
-            throw new Error( step.name + L( " a échoué sur ", " failed on " ) + job.label );
-      }
-      nbLog( format( L( "%s terminé en %.1f s", "%s done in %.1f s" ), step.name, ( Date.now() - t ) / 1000 ) );
-
-      // Rename any extra window created by this step (star image).
-      if ( step.extraPrefix.length > 0 )
-      {
-         var ws = ImageWindow.windows;
-         for ( var i = 0; i < ws.length; ++i )
+         if ( reduce )
          {
-            var id = ws[i].mainView.id;
-            if ( !before[id] && id != target.id )
+            var solved = target.window.hasAstrometricSolution;
+            reduceByTwo( target );
+            if ( starImage != null )
+               reduceByTwo( starImage );
+            if ( withStars == null )
             {
-               ws[i].mainView.id = uniqueId( step.extraPrefix + job.key );
-               nbLog( L( "Fenêtre annexe : ", "Extra window: " ) + ws[i].mainView.id );
+               if ( solved )
+                  solveReduced( target.window );
+            }
+            else if ( withStars.hasAstrometricSolution )
+               [ target, starImage ].forEach( function( v ) {
+                  if ( v != null )
+                     v.window.copyAstrometricSolution( withStars );
+               } );
+            nbLog( format( L( "Master drizzle 2x réduit en 1x : %d x %d px", "Drizzle 2x master reduced to 1x: %d x %d px" ),
+                           target.image.width, target.image.height ) );
+            reduce = false;
+         }
+         if ( withStars != null && accurate )
+         {
+            nbLog( "<end><cbr><b>--- " + job.label + " : More accuracy (StarNet2)</b>" );
+            var t = Date.now();
+            recoverFilaments( target, withStars.mainView, starWidth,
+                              p.showFilaments ? "Filaments_" + job.key : "" );
+            withStars.forceClose();
+            withStars = null;
+            nbLog( format( L( "%s terminé en %.1f s", "%s done in %.1f s" ), "More accuracy", ( Date.now() - t ) / 1000 ) );
+         }
+      };
+
+      for ( var s = 0; s < steps.length; ++s )
+      {
+         var step = steps[s];
+         if ( step.make === makeNoiseX )
+            finishStars();
+         nbLog( "<end><cbr><b>--- " + job.label + " : " + step.name + "</b>" );
+         var t = Date.now();
+
+         if ( step.stars && ( accurate || reduce && target.window.hasAstrometricSolution ) )
+         {
+            var solved = target.window.hasAstrometricSolution;
+            withStars = duplicateView( target, "With_stars_tmp" );
+            if ( reduce )
+            {
+               reduceByTwo( withStars.mainView );
+               if ( solved )
+                  solveReduced( withStars );
             }
          }
+
+         var before = windowIdSet();
+         if ( step.gradient )
+         {
+            var model = runGradientStep( target, job.key, ctx );
+            if ( model != null )
+               backgrounds.push( model );
+         }
+         else
+         {
+            var proc = step.make( p );
+            if ( !( step.make === makeNoiseX ? executeNoiseXMirrored( proc, target ) : proc.executeOn( target ) ) )
+               throw new Error( step.name + L( " a échoué sur ", " failed on " ) + job.label );
+         }
+         nbLog( format( L( "%s terminé en %.1f s", "%s done in %.1f s" ), step.name, ( Date.now() - t ) / 1000 ) );
+
+         // Rename any extra window created by this step (star image).
+         if ( step.extraPrefix.length > 0 )
+         {
+            var ws = ImageWindow.windows;
+            for ( var i = 0; i < ws.length; ++i )
+            {
+               var id = ws[i].mainView.id;
+               if ( !before[id] && id != target.id )
+               {
+                  ws[i].mainView.id = uniqueId( step.extraPrefix + job.key );
+                  starImage = ws[i].mainView;
+                  nbLog( L( "Fenêtre annexe : ", "Extra window: " ) + ws[i].mainView.id );
+               }
+            }
+         }
+
+         CoreApplication.processEvents();
+         if ( console.abortRequested )
+            throw new Error( L( "Interrompu par l'utilisateur", "Aborted by user" ) );
       }
 
-      CoreApplication.processEvents();
-      if ( console.abortRequested )
-         throw new Error( L( "Interrompu par l'utilisateur", "Aborted by user" ) );
+      finishStars();
+   }
+   finally
+   {
+      if ( withStars != null )
+         withStars.forceClose();
    }
 
    target.id = uniqueId( job.outputId );
@@ -1332,8 +2012,10 @@ function tips()
                  "S'il ne peut pas tourner, le script passe à GradientCorrection et le dit dans la console.</p>",
                  "<p>MultiscaleGradientCorrection needs the MARS database and a local Gaia spectrophotometric database. " +
                  "When it cannot run, the script switches to GradientCorrection and says so in the console.</p>" ),
-      gradO: L( "<p>Guidé par le Ha : réglage conseillé. MultiscaleGradientCorrection compare l'image au relevé MARS OIII.</p>",
-                "<p>Guided by Ha: recommended. MultiscaleGradientCorrection compares the image with the MARS OIII survey.</p>" ),
+      gradO: L( "<p>Guidé par le Ha : réglage conseillé. MultiscaleGradientCorrection compare l'image au relevé MARS OIII.</p>" +
+                "<p>Moyenne des deux : à essayer si une zone riche en OIII et pauvre en Ha perd de la lumière.</p>",
+                "<p>Guided by Ha: recommended. MultiscaleGradientCorrection compares the image with the MARS OIII survey.</p>" +
+                "<p>Mean of both: try it when an area rich in OIII and poor in Ha loses light.</p>" ),
       gradShowModel: L( "<p>Affiche ce qui a été retiré (fenêtre Background_&lt;canal&gt;). Utile pour vérifier que la nébuleuse " +
                         "n'est pas prise pour du fond.</p>",
                         "<p>Shows what was removed (Background_&lt;channel&gt; window). Useful to check that the nebula is not " +
@@ -1345,6 +2027,25 @@ function tips()
                "<p>Filter bandwidth and sensor, for SpectrophotometricFluxCalibration (required by " +
                "MultiscaleGradientCorrection).</p>" ),
       mgc: L( "<p>Réglage du process MultiscaleGradientCorrection.</p>", "<p>Setting of the MultiscaleGradientCorrection process.</p>" ),
+      drizzle: L( "<p><b>Uniquement si tes masters sont déjà en drizzle 2x.</b> Les étoiles sont retirées en 2x, puis " +
+                  "l'image est ramenée en 1x. Le résultat a donc les dimensions d'un master normal.</p>" +
+                  "<p>Les masters drizzle 2x sont reconnus grâce à leur historique PixInsight. Les autres ne changent pas.</p>",
+                  "<p><b>Only when your masters are already drizzle 2x.</b> The stars are removed at 2x, then the image is " +
+                  "brought back to 1x. The result has the dimensions of a normal master.</p>" +
+                  "<p>Drizzle 2x masters are recognized from their PixInsight history. The others are not changed.</p>" ),
+      accuracy: L( "<p>StarXTerminator peut retirer de fins filaments de nébuleuse avec les étoiles. Cette option lance aussi " +
+                   "StarNet2 et récupère les filaments perdus.</p>" +
+                   "<p><b>Expérimental</b> : compare avec le résultat normal. Traitement plus long ; carte graphique fortement " +
+                   "conseillée, car StarNet2 peut être très long sur processeur.</p>",
+                   "<p>StarXTerminator may remove thin nebula filaments along with the stars. This option also runs StarNet2 " +
+                   "and recovers the lost filaments.</p>" +
+                   "<p><b>Experimental</b>: compare with the normal result. Longer processing; a graphics card is strongly " +
+                   "recommended, because StarNet2 can be very slow on a processor.</p>" ),
+      showFilaments: L( "<p>Affiche ce que « Plus de précision » a ajouté au résultat de StarXTerminator (fenêtre " +
+                        "Filaments_&lt;canal&gt;) : uniquement les filaments récupérés. Tout ce qui est noir n'a pas été modifié.</p>",
+                        "<p>Shows what More accuracy added to the StarXTerminator result (Filaments_&lt;channel&gt; window): only the " +
+                        "recovered filaments. Everything black was left unchanged.</p>" ),
+      noStarNet: L( "<p>StarNet2 n'est pas installé.</p>", "<p>StarNet2 is not installed.</p>" ),
       bxtPSFDiameter: L( "<p>En pixels. Utilisé seulement si Automatic PSF est décoché.</p>",
                          "<p>In pixels. Used only when Automatic PSF is unchecked.</p>" ),
       sxtGenerateStars: L( "<p>Crée aussi l'image des étoiles (fenêtre Stars_&lt;canal&gt;).</p>",
@@ -1454,6 +2155,8 @@ constructor()
       {
          TP[key] = checked;
          self.refresh();
+         if ( self.masterLabel && /^use/.test( key ) )
+            self.updateMasterInfo();
       };
       self.checks[key] = c;
       return c;
@@ -1525,7 +2228,11 @@ constructor()
       if ( v != null )
          row.list.currentView = v;
       row.list.onViewSelected = ( function( key ) {
-         return function( view ) { TP[key] = ( view != null && !view.isNull ) ? view.id : ""; };
+         return function( view )
+         {
+            TP[key] = ( view != null && !view.isNull ) ? view.id : "";
+            self.updateMasterInfo();
+         };
       } )( c.idKey );
 
       row.output = new Edit( this.imagesGroup );
@@ -1543,6 +2250,11 @@ constructor()
       this.imagesGroup.sizer.add( rs );
       this.rows.push( row );
    }
+   this.masterInfo = {};
+   this.masterLabel = new Label( this.imagesGroup );
+   this.masterLabel.useRichText = true;
+   this.masterLabel.wordWrapping = true;
+   this.imagesGroup.sizer.add( this.masterLabel );
 
    // --- Pipeline --------------------------------------------------------------
    this.pipeGroup = makeGroup( L( "Pipeline", "Pipeline" ) );
@@ -1552,6 +2264,17 @@ constructor()
    this.pipeGroup.sizer.add( makeCheck( this.pipeGroup, "bxtEnabled", "BlurXTerminator" ) );
    this.pipeGroup.sizer.add( makeCheck( this.pipeGroup, "sxtEnabled",
       L( "StarXTerminator : image sans étoiles", "StarXTerminator: starless image" ) ) );
+   var drizzleCheck = makeCheck( this.pipeGroup, "drizzleReduce",
+      L( "Masters déjà en drizzle 2x : étoiles retirées en 2x, résultat en 1x",
+         "Masters already drizzle 2x: stars removed at 2x, result at 1x" ), T.drizzle );
+   var boldFont = drizzleCheck.font;
+   boldFont.bold = true;
+   drizzleCheck.font = boldFont;
+   this.pipeGroup.sizer.add( drizzleCheck );
+   this.pipeGroup.sizer.add( makeCheck( this.pipeGroup, "moreAccuracy",
+      L( "Plus de précision (expérimental) : récupère les fins filaments avec StarNet2",
+         "More accuracy (experimental): recovers thin filaments with StarNet2" ),
+      starNet2Available() ? T.accuracy : T.accuracy + T.noStarNet ) );
    this.pipeGroup.sizer.add( makeCheck( this.pipeGroup, "nxtEnabled", "NoiseXTerminator" ) );
    this.pipeGroup.sizer.add( makeCheck( this.pipeGroup, "autoSTF",
       L( "Auto STF en fin de pipeline", "Auto STF at the end of the pipeline" ), T.autoSTF ) );
@@ -1576,8 +2299,9 @@ constructor()
    this.gradHa = makeCombo( this.gradGroup, [ "MultiscaleGradientCorrection (MARS)", "GradientCorrection" ], T.gradHa,
                             function( i ) { TP.gradHa = i == 1 ? "GC" : "MGC"; self.refresh(); } );
    this.gradGroup.sizer.add( labelledRow( this.gradGroup, "Ha:", this.gradHa ) );
-   this.gradO = makeCombo( this.gradGroup, [ L( "Guidé par le Ha", "Guided by Ha" ), "MultiscaleGradientCorrection (MARS)" ], T.gradO,
-                           function( i ) { TP.gradO = i == 1 ? "MGC" : "guided"; self.refresh(); } );
+   this.gradO = makeCombo( this.gradGroup, [ L( "Guidé par le Ha", "Guided by Ha" ), "MultiscaleGradientCorrection (MARS)",
+                           L( "Moyenne des deux", "Mean of both" ) ], T.gradO,
+                           function( i ) { TP.gradO = GRAD_O[i]; self.refresh(); } );
    this.gradGroup.sizer.add( labelledRow( this.gradGroup, "OIII:", this.gradO ) );
    this.gradGroup.sizer.add( makeCheck( this.gradGroup, "gradShowModel", L( "Afficher le modèle de gradient", "Show gradient model" ), T.gradShowModel ) );
 
@@ -1609,6 +2333,8 @@ constructor()
    this.sxtGroup = makeGroup( "StarXTerminator" );
    this.sxtGroup.sizer.add( makeCheck( this.sxtGroup, "sxtGenerateStars", "Generate Star Image", T.sxtGenerateStars ) );
    this.sxtGroup.sizer.add( makeCheck( this.sxtGroup, "sxtUnscreen", "Unscreen Stars", T.sxtUnscreen ) );
+   this.sxtGroup.sizer.add( makeCheck( this.sxtGroup, "showFilaments",
+      L( "Plus de précision : afficher les filaments récupérés", "More accuracy: show the recovered filaments" ), T.showFilaments ) );
 
    // --- Advanced: NoiseXTerminator --------------------------------------------
    this.nxtGroup = makeGroup( "NoiseXTerminator" );
@@ -1743,6 +2469,35 @@ constructor()
    this.userResizable = true;
 
    this.updateControls();
+   this.updateMasterInfo();
+}
+
+// Star width and drizzle scale of the selected images, shown under the image list.
+updateMasterInfo()
+{
+   var lines = [], small = false;
+   this.drizzled = false;
+   for ( var i = 0; i < this.rows.length; ++i )
+   {
+      var c = this.rows[i].channel, view = findView( TP[c.idKey] );
+      if ( view == null || !TP[c.useKey] )
+         continue;
+      if ( this.masterInfo[view.id] === undefined )
+         this.masterInfo[view.id] = { width: measureStarWidth( view ), drizzle: isDrizzle2x( view ) };
+      var info = this.masterInfo[view.id];
+      if ( info.drizzle )
+         this.drizzled = true;
+      else if ( info.width > 0 && info.width < SMALL_STARS )
+         small = true;
+      lines.push( c.label + ( info.width > 0 ? format( L( " : étoiles %.1f px", ": stars %.1f px" ), info.width ) : "" ) +
+                  ( info.drizzle ? " (drizzle 2x)" : "" ) );
+   }
+   this.masterLabel.text = "<p>" + lines.join( " &nbsp; " ) + ( small ?
+      L( "<br><b>Petites étoiles : un master drizzle 2x donne un retrait plus propre.</b>",
+         "<br><b>Small stars: a drizzle 2x master gives a cleaner star removal.</b>" ) : "" ) + "</p>";
+   this.masterLabel.visible = lines.length > 0;
+   this.checks.drizzleReduce.enabled = this.drizzled;
+   this.layoutScroll();
 }
 
 // Resize the scroll viewport to its contents, so the vertical scroll bar
@@ -1791,7 +2546,7 @@ updateControls()
    for ( var i = 0; i < this.rows.length; ++i )
       this.rows[i].output.text = TP[this.rows[i].channel.outKey];
    this.gradHa.currentItem = TP.gradHa == "GC" ? 1 : 0;
-   this.gradO.currentItem = TP.gradO == "MGC" ? 1 : 0;
+   this.gradO.currentItem = Math.max( 0, GRAD_O.indexOf( TP.gradO ) );
    var gi = MGC_SCALES.indexOf( Math.round( TP.mgcScale ) );
    if ( gi < 0 )
    {
@@ -1828,11 +2583,13 @@ refresh()
 
    this.stfGroup.enabled = TP.autoSTF;
    this.gradGroup.enabled = TP.gradEnabled;
-   this.mgcGroup.enabled = TP.gradEnabled && ( TP.gradHa == "MGC" || TP.gradO == "MGC" );
+   this.mgcGroup.enabled = TP.gradEnabled && ( TP.gradHa == "MGC" || TP.gradO != "guided" );
    n.mgcEdgeAggressiveness.enabled = TP.mgcEdgeCorrection;
    this.bxtGroup.enabled = TP.bxtEnabled;
    this.sxtGroup.enabled = TP.sxtEnabled;
    this.nxtGroup.enabled = TP.nxtEnabled;
+   this.checks.moreAccuracy.enabled = TP.sxtEnabled && starNet2Available();
+   this.checks.showFilaments.enabled = TP.moreAccuracy && starNet2Available();
 
    // BlurXTerminator: Correct Only disables sharpening; Automatic PSF disables PSF Diameter.
    var co = TP.bxtCorrectOnly;
